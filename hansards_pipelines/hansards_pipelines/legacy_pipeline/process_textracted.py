@@ -323,7 +323,15 @@ def process_layout(df, toc_df, filename=None, logger=None):
                     best_l1_match = toc['level_1']
 
             # --- DECISION BLOCK ---
-            if best_l1_score >= 0.6:
+            # A bill title often repeats its parent heading's words. Prefer
+            # the stronger subsection match instead of accepting the first
+            # top-level match above the threshold.
+            if best_l2_score >= 0.6 and best_l2_score > best_l1_score:
+                l1 = best_l2_l1
+                l2 = text
+                print(f"[L2][TOC] {text} under {l1}")
+
+            elif best_l1_score >= 0.6:
                 l1 = text
                 l2 = ''
                 print(f"[L1][TOC] {text}")
