@@ -13,6 +13,12 @@ _PRAYER = re.compile(
     r"^\s*(?:DOA PENDAHULUAN|DOA|DO'A|D OA|D0A|D O A|DO A)"
     r"\s*(?:\n|$)", re.I,
 )
+_SITTING_DATE = re.compile(
+    r"(?:Isnin|Selasa|Rabu|Khamis|Jumaat|Sabtu|Ahad)\s*,?\s+"
+    r"(?:0?[1-9]|[12]\d|3[01])\s+"
+    r"(?:Januari|Februari|Mac|April|Mei|Jun|Julai|Ogos|September|Oktober|November|Disember)"
+    r"\s+\d{4}", re.I,
+)
 
 
 def find_proceedings_start(df, keywords):
@@ -66,12 +72,15 @@ def body_blocks(post):
             result.at[index, 'layout'] = 'LAYOUT_TEXT'
         elif trimmed != raw:
             result.at[index, 'layout'] = 'LAYOUT_TEXT'
-        # OCR can put the chamber masthead after DOA. Ignore only the
-        # opening standalone label, allowing a chair annotation before it.
+        # OCR can place chamber/date mastheads after DOA. Keep looking past
+        # these and chair notes until the first actual proceedings block.
         if opening_row and trimmed.strip() and not is_note_only(trimmed):
-            opening_row = False
-            if ' '.join(trimmed.split()).upper() in {'DEWAN RAKYAT', 'DEWAN NEGARA'}:
+            standalone = ' '.join(trimmed.split())
+            if (standalone.upper() in {'DEWAN RAKYAT', 'DEWAN NEGARA'}
+                    or _SITTING_DATE.fullmatch(standalone)):
                 masthead_rows.append(index)
+            else:
+                opening_row = False
         result.at[index, 'text'] = trimmed
         result.at[index, 'clean'] = ' '.join(trimmed.split())
     return result.drop(index=masthead_rows)
