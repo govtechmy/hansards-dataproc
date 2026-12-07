@@ -677,18 +677,30 @@ def _process_line_breaks(speech):
         if following == number + 1:
             numbered_starts.update((left, right))
     in_numbered_item = False
+    # An isolated line-start dash can be a PDF-wrapped spoken aside (for
+    # example, "di peringkat Parlimen\n- Pembangkang ..."). Require repeated
+    # dash markers before treating them as item boundaries. Wrapped lines
+    # within each item still use the existing prose-joining rules.
+    dash_starts = {
+        index for index, line in enumerate(lines)
+        if re.match(r"^\s*-\s+\S", line)
+        and not re.fullmatch(r"\s*(?:-\s*){3,}", line)
+    }
+    if len(dash_starts) < 2:
+        dash_starts.clear()
 
     for i in range(len(lines)):
         if i in numbered_starts:
             in_numbered_item = True
         next_numbered = i + 1 in numbered_starts
+        next_dash = i + 1 in dash_starts
 
         if in_numbered_item:
             # Parenthesised continuation text such as '(Pindaan)' belongs to
             # this item, rather than being a new bullet. Join PDF wraps until
             # the item terminator or the next confirmed numbered item.
             item_end = bool(re.search(r"(?:[;.]|;\s+(?:dan|atau))\s*$", lines[i]))
-            if next_numbered or item_end or not lines[i].strip() or i == len(lines) - 1:
+            if next_numbered or next_dash or item_end or not lines[i].strip() or i == len(lines) - 1:
                 processed_lines.append(lines[i].strip())
                 if i != len(lines) - 1:
                     processed_lines.append("\n\n")
@@ -713,6 +725,7 @@ def _process_line_breaks(speech):
             or lines[i].endswith(tuple(punctuation))
             or is_next_bullet
             or next_numbered
+            or next_dash
         ):
             processed_lines.append(lines[i])
             if i != len(lines) - 1:  # Don't add a newline after the last line
