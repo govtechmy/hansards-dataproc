@@ -16,7 +16,9 @@ def load_author_csv_to_db(
     s3_key: str,
     db_url: str,
     context: AssetExecutionContext,
-    aws_region: Optional[str] = None
+    aws_region: Optional[str] = None,
+    author_ids=None,
+    expected_authors=None
 ) -> Dict:
     """
     Load author data from S3 CSV into the api_author table in the database.
@@ -53,6 +55,15 @@ def load_author_csv_to_db(
     
     context.log.info(f"CSV columns: {df_author.columns.tolist()}")
     
+    if author_ids is not None:
+        selected = {int(value) for value in author_ids}
+        available = set(pd.to_numeric(df_author['new_author_id'], errors='raise').astype(int))
+        if not selected.issubset(available):
+            raise ValueError('Requested author IDs missing from seed CSV')
+        df_author = df_author[df_author['new_author_id'].astype(int).isin(selected)].copy()
+        if df_author['new_author_id'].duplicated().any():
+            raise ValueError('Selected seed authors have duplicate IDs')
+
     # Connect to database and insert data
     if not db_url:
         raise ValueError("Database URL not provided")
@@ -64,9 +75,16 @@ def load_author_csv_to_db(
 
             # Get existing authors to track what will be inserted vs updated
             context.log.info("Checking existing authors in database...")
-            cur.execute("SELECT new_author_id, name, birth_year, ethnicity, sex FROM api_author")
+            if expected_authors is not None:
+                if author_ids is None:
+                    raise ValueError('Optimistic author checks require explicit author_ids')
+                cur.execute("SELECT new_author_id, name, birth_year, ethnicity, sex FROM api_author WHERE new_author_id = ANY(%s) FOR UPDATE", (list(selected),))
+            else:
+                cur.execute("SELECT new_author_id, name, birth_year, ethnicity, sex FROM api_author")
             existing_authors = {row[0]: row for row in cur.fetchall()}
             context.log.info(f"Found {len(existing_authors)} existing authors in database")
+            if expected_authors is not None and existing_authors != expected_authors:
+                raise ValueError('Selected authors changed since synchronization preview; rerun')
 
             records = [
                 (

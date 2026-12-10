@@ -136,7 +136,12 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+.env.*
 
+
+.vscode/
+
+tests/
 # Spyder project settings
 .spyderproject
 .spyproject

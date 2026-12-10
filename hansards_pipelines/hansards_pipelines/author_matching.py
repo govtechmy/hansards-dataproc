@@ -441,8 +441,10 @@ def abbreviated_given_name_candidates(name, author_df):
 
 
 def _anchored_name_key(value):
+    # Compare personal names with optional whole-word family connectors.
+    # Keep source/canonical names and constituency text unchanged.
     return ' '.join(token for token in re.findall(r'[^\W\d_]+', str(value).upper())
-                    if token not in {'BIN', 'BINTI', 'IBNI'})
+                    if token not in {'BIN', 'BINTI', 'IBNI', 'ANAK'})
 
 
 def build_anchored_name_index(author_df):
