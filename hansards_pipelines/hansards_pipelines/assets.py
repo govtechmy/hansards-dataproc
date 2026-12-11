@@ -43,6 +43,7 @@ from hansards_pipelines.utils.text_utils import (
     house_mapper,
 )
 from hansards_pipelines.author_matching import perform_author_matching
+from hansards_pipelines.utils.author_alias_utils import read_author_aliases
 from hansards_pipelines.utils.discord_utils import send_discord_message
 from hansards_pipelines.utils.s3_utils import (
     read_txt_file,
@@ -1123,7 +1124,8 @@ def prepare_db_payload(context: AssetExecutionContext):
     df_author = pd.DataFrame(author)
     context.log.info(f"Author: {len(df_author)} records")
     df_speech_matched, unmatched_authors = perform_author_matching(
-        df_speech, df_author, df_author_history, context
+        df_speech, df_author, df_author_history, context,
+        author_alias_df=read_author_aliases(HANSARD_DB_URL),
     )
     matched_speeches_rate = (~df_speech_matched["author_id"].isna()).mean() * 100
 

@@ -91,3 +91,46 @@ empty-table version. It fails transactionally if existing rows lack original
 source metadata, rather than inventing it. Existing dev/production changes are
 retained; consolidation does not roll back either database. Changed source
 content is treated as a new claim; missing previous claims are retained.
+
+## Author aliases (2026-12-11)
+
+`20261211_01_create_author_alias.sql` creates the empty internal
+`api_author_alias` table. Apply `20261210_01_add_author_updated_at.sql` first for
+the shared timestamp function. This migration is transactional and rerunnable.
+It does not import aliases or rename authors. Applied and verified in development
+on 2026-12-11; it has not been applied to production.
+
+| Column | Purpose |
+| --- | --- |
+| `id` | Generated record ID. |
+| `author_id` | Required existing `api_author.new_author_id`. |
+| `name` | Alternative personal name, without changing the canonical name. |
+| `source` | Origin, e.g. `parlimen` or `previous_author_name`. |
+| `updated_at` | Insert or actual data-change time; unchanged writes retain it. |
+
+Case-insensitive duplicate names for the same author are prevented. The same
+name can belong to multiple authors: matching must retain every owner and use
+existing dated history, leaving competing active owners unresolved. Aliases do
+not establish service dates. Deleting a referenced author requires resolving
+its aliases first; no cascade silently removes them.
+
+Before changing a canonical author name, preserve the old name as an alias with
+`source=previous_author_name`. Official name variants can use `source=parlimen`.
+Alias insertion, official-name selection and author master/seed updates are
+separate data work; this schema migration does not perform them.
+
+The maintained speech matching paths load aliases separately from the configured
+database; existing author API responses are unchanged. Until the table exists,
+the alias reader returns an empty set. Other connection/query errors propagate.
+Deploy the migration and alias-aware matcher before populating aliases and
+renaming authors. Roll back the empty unused table only; retain populated aliases
+while canonical names depend on them.
+
+The development data step is
+`data_migrations/20261211_preserve_author_names.py`. It previews by default and
+uses `--apply` to preserve the four verified old names as aliases. It checks
+canonical identities, rejects stale snapshots, is rerunnable, and uploads the
+same three report files to the development Parliament prefix. It does not
+rename authors or update master/seed CSVs. Four aliases were inserted in
+development on 2026-12-11. Canonical official-name adoption remains pending
+deployment of the alias-aware speech matcher.

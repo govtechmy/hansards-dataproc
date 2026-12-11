@@ -66,3 +66,57 @@ class MatchTests(unittest.TestCase):
     def test_each_requested_term_needs_support(self):
         m=self.matcher(histories=[self.history(start='2018-05-09',end='2020-01-01')])
         self.assertIsNone(m.match_person([self.row(),dict(self.row(),Pru='15')])[0])
+
+class ShortNameTests(unittest.TestCase):
+    matcher = MatchTests.matcher
+    row = MatchTests.row
+    history = MatchTests.history
+    pairs = [('Mustapha Mohd Yunus Sakmud', 'MUSTAPHA SAKMUD'),
+             ('Wahab Dollah', 'ABDUL WAHAB BIN HAJI DOLAH'),
+             ('Christina Liew Chin Jin', 'LIEW CHIN JIN'),
+             ('Mohd Radzi Md Jidin', 'RADZI JIDIN')]
+
+    def make_matcher(self, canonical, **history):
+        return self.matcher([{'new_author_id': 1, 'name': canonical, 'birth_year': 1970}],
+                            [self.history(**history)])
+
+    def test_four_real_name_variations_need_birth_and_dated_membership(self):
+        for source, canonical in self.pairs:
+            with self.subTest(source=source):
+                aid, status, candidates = self.make_matcher(canonical).match_person([self.row(name=source)])
+                self.assertEqual(aid, 1)
+                self.assertEqual(status, 'matched_membership_pru')
+                self.assertTrue(candidates[0]['short_name'])
+                self.assertTrue(candidates[0]['birth_agrees'])
+                self.assertTrue(candidates[0]['history_ids'])
+
+    def test_short_name_does_not_match_without_birthday(self):
+        for source, canonical in self.pairs:
+            for birth in ('', '1971-01-01'):
+                with self.subTest(source=source, birth=birth):
+                    self.assertIsNone(self.make_matcher(canonical).match_person([self.row(name=source, birth=birth)])[0])
+
+    def test_short_name_requires_constituency_membership(self):
+        for source, canonical in self.pairs:
+            self.assertIsNone(self.make_matcher(canonical).match_person([self.row(name=source, area='Unknown')])[0])
+
+    def test_derived_and_nonoverlapping_history_cannot_support_short_names(self):
+        for source, canonical in self.pairs:
+            for history in ({'marker': 'derived_years_mentioned'},
+                            {'marker': 'unverified_derived_years_mentioned'},
+                            {'start': '2023-01-01'}):
+                with self.subTest(source=source, history=history):
+                    self.assertIsNone(self.make_matcher(canonical, **history).match_person([self.row(name=source)])[0])
+
+    def test_two_qualifying_people_remain_ambiguous(self):
+        aa = [{'new_author_id': i, 'name': 'RADZI JIDIN', 'birth_year': 1970} for i in (1, 2)]
+        matcher = self.matcher(aa, [self.history(aid=1), dict(self.history(aid=2), record_id=100)])
+        self.assertIsNone(matcher.match_person([self.row(name='Mohd Radzi Md Jidin')])[0])
+
+    def test_name_parts_do_not_allow_arbitrary_substitutions_or_reordering(self):
+        from match_authors import short_name_matches
+        for left, right in [('Wahab Dollah', 'Wahab Dollam'), ('Radzi Jidin', 'Jidin Radzi'),
+                            ('Ali', 'Ali Ahmad'), ('M Ali', 'Mohd M Ali'),
+                            ('Wahabb Dollah', 'Wahab Dolah')]:
+            with self.subTest(left=left, right=right):
+                self.assertFalse(short_name_matches(left.upper(), right.upper()))

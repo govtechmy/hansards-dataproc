@@ -299,6 +299,27 @@ def preprocess_names_for_matching(df, name_column, output_column=None):
     return result_df
 
 
+def prepare_author_name_choices(author_df, author_alias_df=None):
+    """Expand internal matching choices while retaining each canonical author ID.
+
+    Does not mutate either input. Alias dates are never used as service periods.
+    """
+    if author_alias_df is None or author_alias_df.empty:
+        return author_df
+    aliases = author_alias_df[['author_id', 'name']].copy()
+    if aliases['author_id'].isna().any() or not aliases['author_id'].isin(author_df['new_author_id']).all():
+        raise ValueError('Alias references an unknown author')
+    if aliases['name'].map(lambda value: not isinstance(value, str) or not value.strip()).any():
+        raise ValueError('Alias name must be nonempty text')
+    aliases = aliases.rename(columns={'author_id': 'new_author_id'})
+    aliases = aliases.merge(author_df.drop(columns=['name', 'name_norm', 'name_up'], errors='ignore'),
+                            on='new_author_id', how='inner', validate='many_to_one')
+    aliases = preprocess_names_for_matching(aliases, 'name', 'name_norm')
+    aliases['name_up'] = aliases['name_norm'].str.upper()
+    return pd.concat([author_df, aliases], ignore_index=True).drop_duplicates(
+        subset=['new_author_id', 'name_up'])
+
+
 def _uncached_enhanced_match_names(
     name, clean_names_list, scorer=fuzz.token_sort_ratio, threshold=85, limit=5, enforce_first_token=True,
     log_unmatched=True,
@@ -518,7 +539,9 @@ def match_by_name(speech_df, author_df, author_hist_df=None, column_name="name",
             else pd.Series()
         )
 
-        anchored = anchored_name_candidates(name, author_df, name_index)
+        # Retain every owner of an exact spelling, including one-word aliases.
+        explicit = set(author_df.loc[author_df['name_up'] == name, 'new_author_id'])
+        anchored = anchored_name_candidates(name, author_df, name_index) | explicit
         if anchored:
             active = {owner for owner in anchored if author_hist_df is None or speech_dates.empty
                       or _is_temporally_valid(owner, speech_dates, author_hist_df)}
@@ -576,8 +599,9 @@ def match_by_name(speech_df, author_df, author_hist_df=None, column_name="name",
             candidates_to_use = candidate_authors
         
         # Select best match by score
-        best_match = max(candidates_to_use, key=lambda x: x[1])[0]
-        matches[name] = best_match
+        best_score = max(candidate[1] for candidate in candidates_to_use)
+        owners = {candidate[0] for candidate in candidates_to_use if candidate[1] == best_score}
+        matches[name] = next(iter(owners)) if len(owners) == 1 else None
 
     return matches
 
@@ -985,7 +1009,7 @@ def apply_position_matches_to_speeches(
 
 def perform_author_matching(speech_df, author_df, author_hist_df, context, *,
                             exclude_derived=False, log_unmatched=True, use_constituency=True,
-                            authors_preprocessed=False, name_index=None):
+                            authors_preprocessed=False, name_index=None, author_alias_df=None):
     """Perform author matching on speech dataframe"""
     # Source review can invalidate an inferred period without deleting an ID.
     # Apply this uniformly to name, constituency and office matching.
@@ -1034,7 +1058,12 @@ def perform_author_matching(speech_df, author_df, author_hist_df, context, *,
     # Ensure consistent case for matching
     author_hist_df["area_up"] = author_hist_df["area"].str.upper()
     author_df["name_up"] = author_df["name_norm"].str.upper()
-    name_index = build_anchored_name_index(author_df) if name_index is None else name_index
+    matching_authors = prepare_author_name_choices(author_df, author_alias_df)
+    if author_alias_df is not None and not author_alias_df.empty:
+        # Caller caches may contain canonical names only.
+        name_index = build_anchored_name_index(matching_authors)
+    elif name_index is None:
+        name_index = build_anchored_name_index(matching_authors)
 
     # Ensure the date column is in datetime format
     author_hist_df["start_date"] = pd.to_datetime(author_hist_df["start_date"])
@@ -1043,12 +1072,12 @@ def perform_author_matching(speech_df, author_df, author_hist_df, context, *,
     # Perform matching
     # 1. Get matches by name with temporal validation
     name_matches_a = match_by_name(
-        df_speech_only, author_df, author_hist_df, "author_a_up", threshold=85,
+        df_speech_only, matching_authors, author_hist_df, "author_a_up", threshold=85,
         log_unmatched=log_unmatched,
         name_index=name_index,
     )
     name_matches_b = match_by_name(
-        df_speech_only, author_df, author_hist_df, "author_b_up", threshold=85,
+        df_speech_only, matching_authors, author_hist_df, "author_b_up", threshold=85,
         log_unmatched=log_unmatched,
         name_index=name_index,
     )
@@ -1104,9 +1133,9 @@ def perform_author_matching(speech_df, author_df, author_hist_df, context, *,
             if named_owner is None or pd.isna(named_owner):
                 # An independently dated unique office may disambiguate a
                 # shortened name, but cannot authorize a different name.
-                candidates = anchored_name_candidates(row['author_b_up'], author_df, name_index)
-                explicit = set(author_df.loc[
-                    author_df['name_up'].map(_anchored_name_key)
+                candidates = anchored_name_candidates(row['author_b_up'], matching_authors, name_index)
+                explicit = set(matching_authors.loc[
+                    matching_authors['name_up'].map(_anchored_name_key)
                     == _anchored_name_key(row['author_b_up']), 'new_author_id'])
                 if (pd.notna(row['date']) and office_owner is not None
                         and office_owner in candidates
@@ -1119,7 +1148,7 @@ def perform_author_matching(speech_df, author_df, author_hist_df, context, *,
             elif (pd.notna(row['date']) and office_owner is not None
                     and office_owner != named_owner
                     and not _strong_named_identity(
-                        row['author_b_up'], named_owner, author_df, name_index)):
+                        row['author_b_up'], named_owner, matching_authors, name_index)):
                 # A fuzzy spelling winner must not override an independent
                 # dated office holder. Do not substitute the holder either:
                 # an unverified spelling variant stays unresolved.

@@ -19,6 +19,7 @@ from io import BytesIO
 from datetime import datetime, time
 from difflib import SequenceMatcher
 from ..author_matching import perform_author_matching
+from ..utils.author_alias_utils import read_author_aliases
 from ..utils.text_utils import house_mapper, preprocess_malaya, get_sitting_object, is_number_only
 import warnings
 import psycopg2
@@ -373,7 +374,8 @@ def prepare_db_payload(df_speech, prefix, date_str):
         df_author_hist["area"] = df_author_hist["area_name"].str[5:]
 
         logger = SimpleLogger()
-        df_speech, unmatched_authors = perform_author_matching(df_speech, df_author, df_author_hist, logger)
+        df_speech, unmatched_authors = perform_author_matching(df_speech, df_author, df_author_hist, logger,
+            author_alias_df=read_author_aliases(HANSARD_DB_URL))
 
         if unmatched_authors:
             house = sitting_obj["house"].lower()

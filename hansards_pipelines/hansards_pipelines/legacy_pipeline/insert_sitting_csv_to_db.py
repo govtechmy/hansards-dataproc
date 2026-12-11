@@ -23,6 +23,7 @@ from pandas.errors import SettingWithCopyWarning
 from ..direct_sitting_ingest import ingest_sitting_to_db
 from ..utils.text_utils import house_mapper, get_sitting_object, preprocess_malaya
 from ..author_matching import perform_author_matching
+from ..utils.author_alias_utils import read_author_aliases
 
 from ..settings import S3_TEXTRACT_BUCKET, DEV_API_URL, AWS_REGION, HANSARD_DB_URL
 
@@ -124,11 +125,12 @@ def prepare_db_payload(df_speech: pd.DataFrame, prefix: str, date_str: str, logg
 
     context = SimpleContext(logger)
 
-    df_speech = perform_author_matching(
+    df_speech, _ = perform_author_matching(
         df_speech,
         df_author,
         df_author_history,
         context,
+        author_alias_df=read_author_aliases(HANSARD_DB_URL),
     )
 
     # ---- Finalize author_id ----

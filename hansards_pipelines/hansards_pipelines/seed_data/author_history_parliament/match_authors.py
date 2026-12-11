@@ -34,6 +34,35 @@ def name_variants(value):
     # @ introduces aliases. Retain the whole name as well as each alias segment.
     return {k for k in [name_key(value),*(name_key(s) for s in str(value).split('@'))] if k}
 
+@lru_cache(maxsize=20000)
+def short_name_matches(left, right):
+    """Require at least two substantial name parts, in their original order.
+
+    Allow omitted parts and one repeated-letter spelling difference (Dollah/Dolah).
+    This is only a name check; the caller must require DOB and dated membership.
+    """
+    shorter, longer = sorted((left.split(), right.split()), key=len)
+    if len(shorter) < 2 or sum(len(part) >= 3 for part in shorter) < 2:
+        return False
+    position = 0
+    exact = 0
+    spelling = 0
+    for part in shorter:
+        for i in range(position, len(longer)):
+            other = longer[i]
+            if part == other:
+                exact += 1
+                break
+            if (not spelling and min(len(part), len(other)) >= 5
+                    and re.sub(r'(.)\1+', r'\1', part) == re.sub(r'(.)\1+', r'\1', other)):
+                spelling += 1
+                break
+        else:
+            return False
+        position = i + 1
+    return exact >= 1
+
+
 def area_key(value):
     s=re.sub(r'^P\.?\s*\d+\s*','',clean(value).upper())
     return AREA_ALIASES.get(s,s)
@@ -74,6 +103,7 @@ class Matcher:
         for a in self.authors:
             exact=bool(keys & a['_keys'])
             spacing=any(x.replace(' ','')==y.replace(' ','') for x in keys for y in a['_keys'])
+            short_name=any(short_name_matches(x,y) for x in keys for y in a['_keys'])
             score=max((SequenceMatcher(None,x,y).ratio() for x in keys for y in a['_keys']),default=0)
             history_ids=set();official_ids=set();temporal_ids=set();dated_ids=set();supported_terms=set()
             for r in rows:
@@ -86,9 +116,9 @@ class Matcher:
                 history_ids.update(h['record_id'] for h in self.histories[a['new_author_id']] if h['area_id'] in aids and overlaps(h,self.cycles[int(r['Pru'])]))
                 official_ids.update(h['id'] for h in self.official[a['new_author_id']] if h['term']==int(r['Pru']) and area_key(h['constituency_name'])==area_key(r['Kawasan']))
             birth_agrees=len(birth_years)==1 and a['birth_year'] in birth_years
-            if exact or spacing or score>=.65:
+            if exact or spacing or short_name or score>=.65:
                 result.append({'author_id':a['new_author_id'],'name':a['name'],'exact':exact,'spacing':spacing,'score':round(score,4),
-                               'birth_agrees':birth_agrees,'history_ids':sorted(history_ids),'official_ids':sorted(official_ids),
+                               'short_name':short_name,'birth_agrees':birth_agrees,'history_ids':sorted(history_ids),'official_ids':sorted(official_ids),
                                'temporal_history_ids':sorted(temporal_ids),'dated_history_ids':sorted(dated_ids),
                                'supported_terms':sorted(supported_terms),
                                'temporal_valid':supported_terms=={int(r['Pru']) for r in rows}})
@@ -110,6 +140,9 @@ class Matcher:
         if all_exact:
             return None,'no_pru_overlap',cs[:5]
         eligible=[c for c in cs if c['temporal_valid']]
+        supported=[c for c in eligible if c['short_name'] and c['birth_agrees'] and c['history_ids']]
+        if len(supported)==1:return supported[0]['author_id'],'matched_membership_pru',cs[:5]
+        if len(supported)>1:return None,'ambiguous',cs[:5]
         supported=[c for c in eligible if c['history_ids'] and c['score']>=.78]
         if len(supported)==1:return supported[0]['author_id'],'matched_membership_pru',cs[:5]
         supported=[c for c in eligible if c['birth_agrees'] and c['score']>=.92]

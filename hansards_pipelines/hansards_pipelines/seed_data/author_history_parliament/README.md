@@ -170,6 +170,14 @@ records. Support from another PRU cannot validate the row. A unique strong name
 plus PRU overlap can match without constituency. Fuzzy matches require additional
 membership or birth-year evidence as well as PRU overlap.
 
+For shortened names that fall below the existing similarity thresholds, a separate
+rule requires at least two substantial name parts in their original order, a
+matching birth year, and non-derived dated constituency history in the same PRU.
+It allows omitted parts and one repeated-letter spelling difference such as
+Dollah/Dolah. It requires exactly one qualifying author. This rule applies only
+to the official Parliament importer; it does not change speech matching or add
+stored aliases.
+
 Previously stored Parliament links cannot validate themselves. Matching uses
 existing history for temporal support. Competing candidates remain unresolved;
 the pipeline does not choose a person just because the name is the same.
@@ -217,6 +225,20 @@ does not authorize merging those IDs.
 New-author insertion is not implemented: `api_author` requires ethnicity and sex
 without defaults, and the official CSV supplies neither. Candidates are reported
 without allocating IDs or inventing demographic values.
+
+### Speech name aliases
+
+`api_author_alias` stores alternative names under an existing author ID, with
+`name`, `source` and `updated_at`. Its migration is
+`migrations/20261211_01_create_author_alias.sql`. The speech matcher accepts
+canonical names and aliases, retaining the same date/history checks and leaving
+competing active owners unresolved. Source labels and canonical API records
+are not rewritten during matching.
+
+Before adopting an official canonical name, save the previous name as an alias.
+The alias migration and matcher do not populate aliases or rename authors;
+this Parliament pipeline still updates birth years only. Official-name updates
+through master/seed need a separate data step after alias deployment.
 
 ## Source preservation and repeat runs
 

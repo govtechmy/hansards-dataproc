@@ -35,6 +35,7 @@ from psycopg.rows import dict_row
 
 from hansards_pipelines.settings import HANSARD_DB_URL
 from hansards_pipelines.author_matching import perform_author_matching
+from hansards_pipelines.utils.author_alias_utils import load_author_aliases
 from hansards_pipelines.utils.text_utils import house_mapper
 
 
@@ -296,6 +297,7 @@ def main():
 
     with psycopg.connect(HANSARD_DB_URL) as conn:
         author_df = load_authors(conn)
+        author_alias_df = load_author_aliases(conn)
         author_hist_df = load_author_history(conn)
 
         sitting_args = ""
@@ -337,11 +339,12 @@ def main():
 
             context = SimpleContext(logger)
 
-            matched = perform_author_matching(
+            matched, _ = perform_author_matching(
                 df_speech,
                 author_df,
                 author_hist_df,
                 context,
+                author_alias_df=author_alias_df,
             )
 
             # normalize author_id column WITHOUT touching perform_author_matching
