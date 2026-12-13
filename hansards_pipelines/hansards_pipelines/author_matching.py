@@ -60,7 +60,6 @@ def normalize_malaysian_name(name, remove_titles=True, standardize_spacing=True)
         # Federal and state titles
         "federal": [
             "TUN",
-            "TUAN",
             "TAN SRI",
             "PUAN SRI",
             "DATUK SERI",
@@ -79,6 +78,7 @@ def normalize_malaysian_name(name, remove_titles=True, standardize_spacing=True)
         ],
         # Religious titles
         "religious": [
+            "TUAN HAJI",
             "HAJI",
             "HJ",
             "HAJJAH",
@@ -92,7 +92,7 @@ def normalize_malaysian_name(name, remove_titles=True, standardize_spacing=True)
             "SYEIKH",
         ],
         # Historical Malay Hansards use Enche' where modern ones use Encik.
-        "forms_of_address": ["ENCHE", "ENCIK", "CIK"],
+        "forms_of_address": ["PUAN", "TUAN", "ENCHE", "ENCIK", "CIK"],
         # Professional titles
         "professional": [
             "DR",
@@ -144,8 +144,9 @@ def normalize_malaysian_name(name, remove_titles=True, standardize_spacing=True)
 
     # Flatten the titles list for efficient processing
     all_titles = []
-    for category in titles.values():
-        all_titles.extend(category)
+    for category, values in titles.items():
+        if category != "forms_of_address":
+            all_titles.extend(values)
 
     # Sort titles by length (descending) to ensure longer titles are matched first
     all_titles.sort(key=len, reverse=True)
@@ -183,6 +184,13 @@ def normalize_malaysian_name(name, remove_titles=True, standardize_spacing=True)
             pattern = r"(?i)(\b" + title + r"\b)"
             # Remove the title
             normalized_name = re.sub(pattern, "", normalized_name)
+
+        # Forms of address belong before the person's name. Preserve these
+        # words inside historical name spellings, and allow stacked prefixes.
+        forms = "|".join(re.escape(title) for title in titles["forms_of_address"])
+        normalized_name = re.sub(
+            r"^[\s.,]*(?:(?:" + forms + r")\b[\s.,\-–—]*)+", "", normalized_name
+        )
 
         # Remove parenthesized content (often contains titles or alternate names)
         normalized_name = re.sub(r"\([^)]*\)", "", normalized_name)
