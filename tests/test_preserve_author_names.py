@@ -344,3 +344,26 @@ def test_jeffery_alias_migration_blocks_production_before_clients():
     with patch.object(m,'dotenv_values',return_value={'S3_DATAPROC_BUCKET':'production'}),patch.object(m.boto3,'client') as client:
         with pytest.raises(SystemExit):m.main(['--env-file','.env.prod','--apply'])
         client.assert_not_called()
+
+
+suhaimi_spec=importlib.util.spec_from_file_location('consolidate_suhaimi',path.parent/'20261213_consolidate_suhaimi.py')
+suhaimi_migration=importlib.util.module_from_spec(suhaimi_spec)
+suhaimi_spec.loader.exec_module(suhaimi_migration)
+
+
+def test_suhaimi_consolidation_requires_exact_audited_profiles():
+    m=suhaimi_migration
+    rows=[dict(new_author_id=m.KEEP,name=m.NAME,birth_year=1955,sex='m',ethnicity='bumiputera'),
+          dict(new_author_id=m.OLD,name=m.ALIAS,birth_year=1955,sex='m',ethnicity='bumiputera')]
+    m.validate_profiles(rows)
+    m.validate_profiles([dict(rows[0],birth_year=1958)])
+    with pytest.raises(ValueError):m.validate_profiles([rows[0],dict(rows[1],name='DIFFERENT PERSON')])
+    with pytest.raises(ValueError):m.validate_profiles([rows[0],dict(rows[1],birth_year=1960)])
+    with pytest.raises(ValueError):m.validate_profiles([rows[1]])
+
+
+def test_suhaimi_migration_blocks_production_before_reading_source():
+    m=suhaimi_migration
+    with patch.object(m,'dotenv_values',return_value={'S3_DATAPROC_BUCKET':'production'}),patch.object(m.boto3,'client') as client:
+        with pytest.raises(SystemExit):m.main(['--env-file','.env.prod','--apply'])
+        client.assert_not_called()

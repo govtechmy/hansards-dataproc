@@ -20,15 +20,16 @@ QUERIES={'authors':'SELECT new_author_id,name,birth_year FROM public.api_author 
          'histories':'SELECT record_id,author_id,area_id,start_date,end_date,exec_posts FROM public.api_author_history ORDER BY record_id',
          'areas':'SELECT id,name,type FROM public.api_area ORDER BY id',
          'cycles':'SELECT house,term,start_date,end_date FROM public.api_parliamentary_cycle ORDER BY cycle_id',
-         'official':'SELECT * FROM public.api_author_history_parliament ORDER BY id'}
+         'official':'SELECT * FROM public.api_author_history_parliament ORDER BY id',
+         'aliases':'SELECT author_id,name,source FROM public.api_author_alias ORDER BY id'}
 
 def read_db(cursor):
     db={}
     for key,query in QUERIES.items():cursor.execute(query);db[key]=[dict(r) for r in cursor.fetchall()]
     return db
 
-def plan_corrections(indexed,db):
-    audit=build_preview(indexed,db)
+def plan_corrections(indexed,db,audit=None):
+    audit=build_preview(indexed,db) if audit is None else audit
     authors={a['new_author_id']:a for a in db['authors']}
     groups=defaultdict(list)
     for r in audit['identities']:groups[(r['source_name'],r['term'])].append(r)

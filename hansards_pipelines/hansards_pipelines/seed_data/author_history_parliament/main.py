@@ -17,6 +17,7 @@ from import_members import (build_preview, find_latest_official_csv, read_member
 from load_history import FIELDS, apply_history, describe_changes, record_key
 from sync_authors import plan_author_sync, apply_author_sync
 from update_birth_years import plan_corrections, read_db
+from update_names import plan_names
 from upload_reports import DEV_BUCKET, upload_reports
 
 HERE = Path(__file__).resolve().parent
@@ -75,7 +76,7 @@ def main(argv=None):
                'environment': 'development', 'mode': 'planning',
                'source_input': source, 'input_sha256': source['sha256'],
                'stage': 'planning', 'no_writes': ['api_author', 'api_author_history',
-                                                'api_author_history_parliament', 'S3']}
+                                                'api_author_history_parliament', 'api_author_alias', 'S3']}
     changes, issues = [], list(parse_issues)
     try:
         with psycopg2.connect(env['HANSARD_DB_URL'], connect_timeout=10) as conn:
@@ -85,11 +86,13 @@ def main(argv=None):
         expected = snapshot(db)
         history = build_preview(indexed, db)
         corrections, birth_issues, _ = plan_corrections(
-            indexed, projected_database(db, history['rows']))
+            indexed, projected_database(db, history['rows']), audit=history)
+        name_changes, name_issues = plan_names(indexed, projected_database(db, history['rows']), audit=history)
+        corrections += name_changes
         for issue in history['exceptions']:
             if issue['issue'] == 'birth_year_conflict':
                 issue['detail']['action'] = 'Checked by author correction rules; see changes.csv'
-        issues += history['exceptions'] + birth_issues
+        issues += history['exceptions'] + birth_issues + name_issues
         # Mapping discrepancies must remain visible even when the stored ID is retained.
         issues += [dict(r, issue='stored_mapping_discrepancy') for r in history['mapping_audit']]
         author_plan = plan_author_sync(client, env, corrections)
@@ -99,7 +102,11 @@ def main(argv=None):
                        official_records=dict(Counter(r['action'] for r in history['rows'])),
                        matched_source_rows=sum(r['author_id'] is not None for r in history['rows']),
                        unresolved_source_rows=sum(r['author_id'] is None for r in history['rows']),
-                       proposed_authors=len(corrections), blocked_cases=len(issues))
+                       proposed_authors=len({int(r['record_id']) for r in corrections}),
+                       proposed_name_changes=sum(r['old_value']!=r['new_value'] for r in name_changes),
+                       proposed_aliases=len(author_plan.get('aliases',[])),
+                       proposed_birth_year_changes=sum(r['field']=='birth_year' for r in corrections),
+                       blocked_cases=len(issues))
         summary['evidence'] = {'identities': history['identities'], 'corrections': corrections,
                                'new_author_candidates': history['new_authors']}
         write_report(out, summary, changes, issues)
@@ -111,7 +118,7 @@ def main(argv=None):
                 with conn.cursor(cursor_factory=RealDictCursor) as cursor:
                     cursor.execute("SET LOCAL lock_timeout='10s'")
                     cursor.execute('LOCK TABLE public.api_author, public.api_author_history, '
-                                   'public.api_area, public.api_parliamentary_cycle IN SHARE MODE')
+                                   'public.api_area, public.api_parliamentary_cycle, public.api_author_alias IN SHARE MODE')
                     if snapshot(read_db(cursor)) != expected:
                         raise ValueError('Identity data changed since planning; rerun')
                 application = apply_history(conn, history['rows'], db['official'])
@@ -124,6 +131,8 @@ def main(argv=None):
             verify_official_source(client, source)
             verification = apply_author_sync(client, env, author_plan, run)
             for row in author_plan['reports']:
+                row['applied'] = 'Yes'
+            for row in corrections:
                 row['applied'] = 'Yes'
             summary.update(mode='applied', stage='uploading_reports', **verification,
                            no_writes=['api_author_history'])

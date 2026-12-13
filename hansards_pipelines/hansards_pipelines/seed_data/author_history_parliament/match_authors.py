@@ -78,10 +78,14 @@ def overlaps(history,cycles,*,include_derived=False):
     return bool(start and (not end or end>=start) and any(start<=c['end_date'] and (end is None or end>=c['start_date']) for c in cycles))
 
 class Matcher:
-    def __init__(self,authors,histories,areas,cycles,official_history=()):
+    def __init__(self,authors,histories,areas,cycles,official_history=(),aliases=()):
         self.authors=authors;self.histories=defaultdict(list);self.areas=defaultdict(list);self.cycles=defaultdict(list)
         self.official=defaultdict(list)
+        by_id={a['new_author_id']:a for a in authors}
         for a in authors:a['_keys']=name_variants(a['name'])
+        for alias in aliases:
+            if alias['author_id'] not in by_id:raise ValueError('Alias references an unknown author')
+            by_id[alias['author_id']]['_keys'].update(name_variants(alias['name']))
         for h in histories:self.histories[h['author_id']].append(h)
         for a in areas:
             if a['type']=='parlimen':self.areas[area_key(a['name'])].append(a)

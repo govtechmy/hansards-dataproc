@@ -82,7 +82,7 @@ def verify_official_source(client,source):
 
 
 def build_preview(indexed,db):
-    matcher=Matcher(db['authors'],db['histories'],db['areas'],db['cycles'],db['official'])
+    matcher=Matcher(db['authors'],db['histories'],db['areas'],db['cycles'],db['official'],db.get('aliases',[]))
     groups=defaultdict(list)
     for i,r in indexed:groups[(name_key(r['YbName']),int(r['Pru']))].append((i,r))
     identities=[];prepared=[];issues=[];new_authors=[]

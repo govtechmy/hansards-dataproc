@@ -162,3 +162,22 @@ class FlowTests(unittest.TestCase):
         saved = json.loads((self.out/'summary.json').read_text())
         self.assertEqual(len(saved['evidence']['rows']), 1)
         self.assertTrue(saved['evidence']['identities'])
+
+
+def test_preview_combines_name_birth_and_alias_plans_without_ingestion():
+    case=FlowTests();case.setUp()
+    try:
+        case.indexed[0][1]['YbName']='YB Dr. Ahmad bin Ali'
+        def author_plan(client,env,corrections):
+            assert {r['field'] for r in corrections}=={'name','birth_year'}
+            return dict(aliases=[(1,'AHMAD ALI','previous_author_name')],reports=[
+                dict(table='api_author',record_id=1,field='name',old_value='AHMAD ALI',new_value='AHMAD BIN ALI',applied='No'),
+                dict(table='api_author_alias',record_id=1,field='name',old_value=None,new_value='AHMAD ALI',applied='No')])
+        case.plan.side_effect=author_plan
+        summary=case.run_flow()
+        assert summary['proposed_authors']==1
+        assert summary['proposed_name_changes']==summary['proposed_aliases']==summary['proposed_birth_year_changes']==1
+        assert all(r['applied']=='No' for r in case.changes())
+        case.apply_authors.assert_not_called();case.apply_history.assert_not_called();case.upload.assert_not_called()
+    finally:
+        case.doCleanups()
