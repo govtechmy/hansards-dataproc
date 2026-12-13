@@ -194,3 +194,153 @@ def test_mu_rejects_production_before_creating_clients():
         with pytest.raises(SystemExit):
             mu_migration.main(['--env-file', '.env.prod', '--apply'])
         client.assert_not_called()
+
+
+jeff_spec = importlib.util.spec_from_file_location(
+    'correct_jeffrey_links', path.parent/'20261213_correct_jeffrey_links.py')
+jeff_migration = importlib.util.module_from_spec(jeff_spec)
+jeff_spec.loader.exec_module(jeff_migration)
+
+
+def jeff_fixture(double=False):
+    import json
+    j = jeff_migration
+    rows = [dict(index=i, author=j.LABEL, author_id=str(j.OLD_AUTHOR), speech=f'Original passage {i}')
+            for i in sorted(j.INDICES)]
+    rows.append(dict(index=1, author='Another person', author_id=7, speech='Leave this unchanged'))
+    speeches = [dict(speech_id=100+n, index=r['index'], speaker_id=j.OLD_HISTORY if n < 9 else 77,
+                     speech=r['speech']) for n, r in enumerate(rows)]
+    raw = json.dumps(rows)
+    sitting = dict(filename='dr_2022-12-19', date=j.DAY, speech_data=json.dumps(raw) if double else raw)
+    return sitting, speeches, rows[:9]
+
+
+@pytest.mark.parametrize('double', [False, True])
+def test_jeffrey_preserves_text_ids_other_people_and_reruns(double):
+    import copy
+    j = jeff_migration
+    sitting, speeches, source = jeff_fixture(double)
+    original = copy.deepcopy((sitting, speeches, source))
+    targets, revised, count = j.plan_targets(sitting, speeches, source)
+    assert count == len(targets) == 9
+    assert (sitting, speeches, source) == original
+    result, encoded_twice = j.decode(revised)
+    assert encoded_twice == double
+    assert result[-1]['author_id'] == 7
+    for old, new in zip(j.decode(sitting['speech_data'])[0], result):
+        expected = dict(old)
+        if old['index'] in j.INDICES:
+            expected['author_id'] = str(j.AUTHOR)
+        assert new == expected
+    sitting['speech_data'] = revised
+    for row in speeches:
+        if row['index'] in j.INDICES:
+            row['speaker_id'] = j.HISTORY
+    assert j.plan_targets(sitting, speeches, source)[1:] == (revised, 0)
+
+
+@pytest.mark.parametrize('problem', ['source_text', 'owner', 'duplicate_index', 'missing_label'])
+def test_jeffrey_blocks_changed_evidence(problem):
+    import json
+    j = jeff_migration
+    sitting, speeches, source = jeff_fixture()
+    if problem == 'source_text': source[0]['speech'] = 'Different source passage'
+    elif problem == 'owner': speeches[0]['speaker_id'] = 99
+    elif problem == 'duplicate_index': speeches.append(dict(speeches[0]))
+    else:
+        value, _ = j.decode(sitting['speech_data'])
+        value[0]['author'] = 'Different person'
+        sitting['speech_data'] = json.dumps(value)
+    with pytest.raises(ValueError):
+        j.plan_targets(sitting, speeches, source)
+
+
+def test_jeffrey_rejects_production_before_creating_clients():
+    with patch.object(jeff_migration, 'dotenv_values', return_value={'S3_DATAPROC_BUCKET': 'production'}), patch.object(jeff_migration.boto3, 'client') as client:
+        with pytest.raises(SystemExit):
+            jeff_migration.main(['--env-file', '.env.prod', '--apply'])
+        client.assert_not_called()
+
+
+adopt_spec = importlib.util.spec_from_file_location(
+    'adopt_parliament_names', path.parent/'20261213_adopt_parliament_names.py')
+adopt_migration = importlib.util.module_from_spec(adopt_spec)
+adopt_spec.loader.exec_module(adopt_migration)
+
+
+def test_adopt_names_preserves_ids_attributes_and_reruns():
+    m = adopt_migration
+    frame = pd.DataFrame([dict(new_author_id=str(aid), name=old, birth_year='1947.0', sex='m')
+                          for aid,(old,new) in m.NAMES.items()] +
+                         [dict(new_author_id='99', name='UNRELATED', birth_year='', sex='f')])
+    result = m.patch_csv(frame, m.KEYS[0])
+    pd.testing.assert_frame_equal(result.drop(columns='name'), frame.drop(columns='name'))
+    assert result.iloc[-1].to_dict() == frame.iloc[-1].to_dict()
+    assert result.name.tolist()[:-1] == [names[1] for names in m.NAMES.values()]
+    pd.testing.assert_frame_equal(m.patch_csv(result, m.KEYS[0]), result)
+    frame.loc[0, 'name'] = 'SOMEONE ELSE'
+    with pytest.raises(ValueError): m.patch_csv(frame, m.KEYS[0])
+
+
+def test_adopt_history_only_updates_helper_labels():
+    m = adopt_migration
+    frame = pd.DataFrame([dict(record_id=str(i), author_id=str(aid), author_name=old,
+                              start_date='2000-01-01', end_date='', exec_posts='derived_years_mentioned')
+                          for i,(aid,(old,new)) in enumerate(m.NAMES.items())])
+    result = m.patch_csv(frame, m.KEYS[2])
+    pd.testing.assert_frame_equal(result.drop(columns='author_name'), frame.drop(columns='author_name'))
+    seed = frame.drop(columns='author_name')
+    pd.testing.assert_frame_equal(m.patch_csv(seed, m.KEYS[3]), seed)
+
+
+def test_adopt_keeps_previous_names_as_aliases_and_rejects_production():
+    m = adopt_migration
+    aliases = m.missing_aliases({'aliases':[]})
+    assert len(aliases) == 5
+    assert m.missing_aliases({'aliases':aliases}) == []
+    assert all(r['source'] == 'previous_author_name' for r in aliases)
+    with patch.object(m, 'dotenv_values', return_value={'S3_DATAPROC_BUCKET':'production'}), patch.object(m.boto3,'client') as client:
+        with pytest.raises(SystemExit): m.main(['--env-file','.env.prod','--apply'])
+        client.assert_not_called()
+
+
+def test_adopt_database_verification_blocks_unrelated_changes():
+    from copy import deepcopy
+    from datetime import datetime,timezone,timedelta
+    m = adopt_migration
+    now = datetime.now(timezone.utc)
+    before = dict(authors=[dict(new_author_id=aid,name=old,birth_year=1947,updated_at=now)
+                           for aid,(old,new) in m.NAMES.items()],
+                  aliases=[], histories=[dict(record_id=1,author_id=5103)],
+                  official=[],speech_links=[dict(speech_id=7,speaker_id=1)])
+    after = deepcopy(before)
+    for row in after['authors']:
+        row.update(name=m.NAMES[row['new_author_id']][1], updated_at=now+timedelta(seconds=1))
+    after['aliases'] = [dict(r,id=i) for i,r in enumerate(m.missing_aliases(before))]
+    m.verify_database(before,after)
+    for field,change in [('speech_links',dict(speech_id=7,speaker_id=2)),
+                         ('histories',dict(record_id=1,author_id=999))]:
+        bad = deepcopy(after); bad[field]=[change]
+        with pytest.raises(ValueError): m.verify_database(before,bad)
+    after['authors'][0]['birth_year']=1900
+    with pytest.raises(ValueError): m.verify_database(before,after)
+
+
+jeffery_spec = importlib.util.spec_from_file_location(
+    'add_jeffery_alias', path.parent/'20261213_add_jeffery_alias.py')
+jeffery_migration = importlib.util.module_from_spec(jeffery_spec)
+jeffery_spec.loader.exec_module(jeffery_migration)
+
+
+def test_jeffery_alias_rerun_recognizes_existing_spelling():
+    m=jeffery_migration
+    assert m.needed({'aliases':[]})
+    assert not m.needed({'aliases':[dict(author_id=5103,name=' jeffery kitingan ')]})
+    assert m.needed({'aliases':[dict(author_id=999,name='JEFFERY KITINGAN')]})
+
+
+def test_jeffery_alias_migration_blocks_production_before_clients():
+    m=jeffery_migration
+    with patch.object(m,'dotenv_values',return_value={'S3_DATAPROC_BUCKET':'production'}),patch.object(m.boto3,'client') as client:
+        with pytest.raises(SystemExit):m.main(['--env-file','.env.prod','--apply'])
+        client.assert_not_called()

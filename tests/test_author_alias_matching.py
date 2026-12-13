@@ -144,3 +144,100 @@ def test_alias_reader_uses_a_read_only_transaction():
     with patch('psycopg.connect', return_value=conn):
         assert read_author_aliases('unused').empty
     assert conn.execute.call_args_list[0].args == ('SET TRANSACTION READ ONLY',)
+
+
+@pytest.mark.parametrize('label', ['Puan Christina Liew Chin Jin [Tawau]',
+                                  'Puan Sri Christina Liew Chin Jin [Tawau]'])
+def test_puan_title_matches_christina_with_dated_history(label):
+    authors = pd.DataFrame([dict(new_author_id=3204, name='CHRISTINA LIEW CHIN JIN')])
+    history = pd.DataFrame([dict(record_id=1333, new_author_id=3204, area='P.190 Tawau',
+        exec_posts=None, service_posts=None, start_date='2018-05-09', end_date='2022-10-10')])
+    aliases = pd.DataFrame(columns=['author_id','name','source'])
+    assert match([label],authors,history,aliases,day='2018-11-27') == [3204]
+    assert pd.isna(match([label],authors,history,aliases,day='2010-01-01')[0])
+
+
+def test_verified_jeffery_spelling_alias_keeps_canonical_name_and_dates():
+    authors = pd.DataFrame([dict(new_author_id=5103,name='GAPARI BIN KATINGAN @ GEOFFREY KITINGAN')])
+    history = pd.DataFrame([dict(record_id=2131,new_author_id=5103,area='P.180 Keningau',
+        exec_posts=None,service_posts=None,start_date='2018-05-09',end_date='2022-10-10')])
+    aliases = pd.DataFrame([dict(author_id=5103,name='JEFFERY KITINGAN',source='hansard')])
+    label='Datuk Dr. Jeffery Kitingan [Keningau]'
+    assert match([label],authors,history,aliases,day='2019-03-18') == [5103]
+    assert pd.isna(match([label],authors,history,aliases,day='2010-01-01')[0])
+    authors.loc[1] = [9999,'OTHER PERSON']
+    history.loc[1] = [999,9999,'Other area',None,None,'2018-05-09','2022-10-10']
+    aliases.loc[1] = [9999,'JEFFERY KITINGAN','hansard']
+    assert pd.isna(match([label],authors,history,aliases,day='2019-03-18')[0])
+
+
+def test_puan_title_does_not_remove_letters_inside_names():
+    from hansards_pipelines.author_matching import normalize_malaysian_name
+    assert normalize_malaysian_name('PUAN SRI CHRISTINA LIEW') == 'CHRISTINA LIEW'
+    assert normalize_malaysian_name('SAPUAN BIN ALI') == 'SAPUAN BIN ALI'
+
+
+@pytest.mark.parametrize('name', ['Dr. Haji Mohd. Puan Zarkashi', 'Tuan Tony Puan Kiam Wee'])
+def test_puan_inside_a_person_name_is_preserved(name):
+    from hansards_pipelines.author_matching import normalize_malaysian_name
+    assert 'PUAN' in normalize_malaysian_name(name).split()
+
+
+def test_puan_prefix_is_preserved_when_title_removal_is_disabled():
+    from hansards_pipelines.author_matching import normalize_malaysian_name
+    assert normalize_malaysian_name('Puan Christina Liew',remove_titles=False)=='PUAN CHRISTINA LIEW'
+
+
+@pytest.mark.parametrize('title', ['Puan', 'Tuan', 'Cik', 'Encik', "Enche'"])
+def test_forms_of_address_are_removed_before_person_names(title):
+    from hansards_pipelines.author_matching import normalize_malaysian_name
+    assert normalize_malaysian_name(f'{title} Christina Liew Chin Jin') == 'CHRISTINA LIEW CHIN JIN'
+
+
+@pytest.mark.parametrize('title',['Puan','Tuan','Cik','Encik','Enche'])
+def test_forms_of_address_inside_names_are_preserved(title):
+    from hansards_pipelines.author_matching import normalize_malaysian_name
+    assert normalize_malaysian_name(f'ALI {title} AHMAD') == f'ALI {title.upper()} AHMAD'
+
+
+@pytest.mark.parametrize('prefix',['YB Datuk Dr. Encik','Puan Encik','Tuan Haji','Dr. Encik'])
+def test_stacked_titles_and_forms_of_address(prefix):
+    from hansards_pipelines.author_matching import normalize_malaysian_name
+    assert normalize_malaysian_name(f'{prefix} Ali Ahmad') == 'ALI AHMAD'
+
+
+def test_other_titles_inside_full_names_keep_existing_handling():
+    from hansards_pipelines.author_matching import normalize_malaysian_name
+    assert normalize_malaysian_name('Najib bin Tun Haji Abdul Razak') == 'NAJIB BIN ABDUL RAZAK'
+
+
+@pytest.mark.parametrize(('label','expected'),[
+    ('Dato Mohamed Najib bin Tuan Haji Abdul Razak','MOHAMED NAJIB BIN ABDUL RAZAK'),
+    ('Tuan-Tuan Goh Kheng Huat','GOH KHENG HUAT'),
+    ('Tuan–Tuan Goh Kheng Huat','GOH KHENG HUAT'),
+    ('Tuan—Tuan Goh Kheng Huat','GOH KHENG HUAT'),
+    ('Ali bin Tuan Ahmad','ALI BIN TUAN AHMAD'),
+    ('Tuan Ibrahim Tuan Man','IBRAHIM TUAN MAN'),
+])
+def test_historical_compound_titles_without_removing_name_words(label,expected):
+    from hansards_pipelines.author_matching import normalize_malaysian_name
+    assert normalize_malaysian_name(label)==expected
+
+
+@pytest.mark.parametrize('label', ['Tuan Pengerusi ([Tuan Ong Tee Keat)',
+                                  'Tuan Pengerusi( (Tuan Ong Tee Keat)'])
+def test_historical_office_label_with_unmatched_name_brackets(label):
+    authors=pd.DataFrame([dict(new_author_id=2119,name='ONG TEE KEAT')])
+    history=pd.DataFrame([dict(record_id=1,new_author_id=2119,area='Ampang Jaya',
+        exec_posts=None,service_posts=None,start_date='1986-01-01',end_date='1999-12-31')])
+    aliases=pd.DataFrame(columns=['author_id','name','source'])
+    assert match([label],authors,history,aliases,day='1992-12-03')==[2119]
+    assert pd.isna(match([label],authors,history,aliases,day='1980-01-01')[0])
+
+
+def test_unmatched_name_bracket_repair_preserves_balanced_notes():
+    from hansards_pipelines.author_matching import normalize_malaysian_name
+    assert normalize_malaysian_name('[Tuan Ong Tee Keat')=='ONG TEE KEAT'
+    assert normalize_malaysian_name('(Tuan Ong Tee Keat')=='ONG TEE KEAT'
+    assert normalize_malaysian_name('(Tuan Ong Tee Keat)')==''
+    assert normalize_malaysian_name('[Tuan Ong Tee Keat',remove_titles=False)=='[TUAN ONG TEE KEAT'

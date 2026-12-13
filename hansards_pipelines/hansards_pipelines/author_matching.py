@@ -179,6 +179,15 @@ def normalize_malaysian_name(name, remove_titles=True, standardize_spacing=True)
 
     # Second pass: Remove or mark titles if requested
     if remove_titles:
+        # Historical office labels can leave extra opening brackets around
+        # the extracted person's name. Keep balanced parenthetical notes.
+        while normalized_name[:1] in ("(", "["):
+            opening = normalized_name[0]
+            closing = ")" if opening == "(" else "]"
+            if normalized_name.count(opening) <= normalized_name.count(closing):
+                break
+            normalized_name = normalized_name[1:].lstrip()
+
         for title in all_titles:
             # Add word boundaries to avoid partial matches
             pattern = r"(?i)(\b" + title + r"\b)"
