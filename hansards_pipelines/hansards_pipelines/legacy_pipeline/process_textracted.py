@@ -19,7 +19,7 @@ from io import BytesIO
 from datetime import datetime, time
 from difflib import SequenceMatcher
 from ..author_matching import perform_author_matching
-from ..utils.author_alias_utils import read_author_aliases
+from ..utils.author_reference_utils import read_author_references
 from ..utils.text_utils import house_mapper, preprocess_malaya, get_sitting_object, is_number_only
 import warnings
 import psycopg2
@@ -369,13 +369,11 @@ def prepare_db_payload(df_speech, prefix, date_str):
         df_speech["is_annotation"] = (df_speech["author"].astype(str).str.strip().str.upper() == "ANNOTATION")
         df_speech["index"] = df_speech.reset_index().index
 
-        df_author = pd.DataFrame(requests.get(f"{DEV_API_URL}/api/author").json())
-        df_author_hist = pd.DataFrame(requests.get(f"{DEV_API_URL}/api/author-history").json())
-        df_author_hist["area"] = df_author_hist["area_name"].str[5:]
+        df_author, df_author_hist, df_author_alias = read_author_references(HANSARD_DB_URL)
 
         logger = SimpleLogger()
         df_speech, unmatched_authors = perform_author_matching(df_speech, df_author, df_author_hist, logger,
-            author_alias_df=read_author_aliases(HANSARD_DB_URL))
+            author_alias_df=df_author_alias)
 
         if unmatched_authors:
             house = sitting_obj["house"].lower()

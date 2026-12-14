@@ -43,7 +43,7 @@ from hansards_pipelines.utils.text_utils import (
     house_mapper,
 )
 from hansards_pipelines.author_matching import perform_author_matching
-from hansards_pipelines.utils.author_alias_utils import read_author_aliases
+from hansards_pipelines.utils.author_reference_utils import read_author_references
 from hansards_pipelines.utils.discord_utils import send_discord_message
 from hansards_pipelines.utils.s3_utils import (
     read_txt_file,
@@ -1110,22 +1110,12 @@ def prepare_db_payload(context: AssetExecutionContext):
     f"is_final={is_final}, "
     f"house={sitting_object['house_display']}")
 
-    response = requests.get(f"{DEV_API_URL}/api/author-history")
-    response.raise_for_status()
-    author_history = response.json()
-    df_author_history = pd.DataFrame(author_history)
-    df_author_history["area"] = df_author_history.area_name.str[5:]
+    df_author, df_author_history, df_author_alias = read_author_references(HANSARD_DB_URL)
     context.log.info(f"Author history: {len(df_author_history)} records")
-
-    context.log.info("Get Authors")
-    response = requests.get(f"{DEV_API_URL}/api/author")
-    response.raise_for_status()
-    author = response.json()
-    df_author = pd.DataFrame(author)
     context.log.info(f"Author: {len(df_author)} records")
     df_speech_matched, unmatched_authors = perform_author_matching(
         df_speech, df_author, df_author_history, context,
-        author_alias_df=read_author_aliases(HANSARD_DB_URL),
+        author_alias_df=df_author_alias,
     )
     matched_speeches_rate = (~df_speech_matched["author_id"].isna()).mean() * 100
 

@@ -23,7 +23,7 @@ from pandas.errors import SettingWithCopyWarning
 from ..direct_sitting_ingest import ingest_sitting_to_db
 from ..utils.text_utils import house_mapper, get_sitting_object, preprocess_malaya
 from ..author_matching import perform_author_matching
-from ..utils.author_alias_utils import read_author_aliases
+from ..utils.author_reference_utils import read_author_references
 
 from ..settings import S3_TEXTRACT_BUCKET, DEV_API_URL, AWS_REGION, HANSARD_DB_URL
 
@@ -113,15 +113,7 @@ def prepare_db_payload(df_speech: pd.DataFrame, prefix: str, date_str: str, logg
         raise ValueError(SKIPPED_NO_SPEECH_ERROR)
 
     # ---- Author matching ----
-    r = requests.get(f"{DEV_API_URL}/api/author-history", timeout=30)
-    r.raise_for_status()
-    df_author_history = pd.DataFrame(r.json())
-    if not df_author_history.empty:
-        df_author_history["area"] = df_author_history.area_name.str[5:]
-
-    r = requests.get(f"{DEV_API_URL}/api/author", timeout=30)
-    r.raise_for_status()
-    df_author = pd.DataFrame(r.json())
+    df_author, df_author_history, df_author_alias = read_author_references(HANSARD_DB_URL)
 
     context = SimpleContext(logger)
 
@@ -130,7 +122,7 @@ def prepare_db_payload(df_speech: pd.DataFrame, prefix: str, date_str: str, logg
         df_author,
         df_author_history,
         context,
-        author_alias_df=read_author_aliases(HANSARD_DB_URL),
+        author_alias_df=df_author_alias,
     )
 
     # ---- Finalize author_id ----
