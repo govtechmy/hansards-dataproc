@@ -5,6 +5,7 @@ import json
 import ast
 from functools import lru_cache
 from hansards_pipelines.utils.author_history_utils import UNVERIFIED_DERIVED
+from hansards_pipelines.utils.parliament_matching_utils import parliament_context, constituency_key, confirmed_membership_exclusions
 
 
 def normalize_malaysian_name(name, remove_titles=True, standardize_spacing=True):
@@ -536,8 +537,30 @@ def _strong_named_identity(name, owner, author_df, name_index):
 
 
 def match_by_name(speech_df, author_df, author_hist_df=None, column_name="name", threshold=70,
-                  log_unmatched=True, name_index=None):
+                  log_unmatched=True, name_index=None, preferred_author_ids=None, confirmed_inactive_ids=None):
     """Match speech records to authors by name with temporal validation"""
+
+    confirmed = (author_hist_df.loc[~author_hist_df.exec_posts.isin(
+        ['derived_years_mentioned', UNVERIFIED_DERIVED])]
+        if author_hist_df is not None else None)
+
+    def choose_owner(owners, candidates=None):
+        candidates = owners if candidates is None else candidates
+        official = candidates & (preferred_author_ids or set())
+        if len(official) == 1:
+            if official & (confirmed_inactive_ids or set()):
+                return None
+            # PRU membership independently validates identity. Derived history
+            # dates are observations/placeholders, not service boundaries.
+            return next(iter(official))
+        pool = official if official else candidates
+        if len(pool) > 1:
+            # A derived interval cannot eliminate a same-name person or break
+            # a tie. Require a unique, independently dated candidate.
+            precise = {owner for owner in pool if confirmed is not None and not speech_dates.empty
+                       and _is_temporally_valid(owner, speech_dates, confirmed)}
+            return next(iter(precise)) if len(precise) == 1 else None
+        return next(iter(owners)) if len(owners) == 1 else None
 
     matches = {}
     name_index = build_anchored_name_index(author_df) if name_index is None else name_index
@@ -562,21 +585,17 @@ def match_by_name(speech_df, author_df, author_hist_df=None, column_name="name",
         if anchored:
             active = {owner for owner in anchored if author_hist_df is None or speech_dates.empty
                       or _is_temporally_valid(owner, speech_dates, author_hist_df)}
-            matches[name] = next(iter(active)) if len(active) == 1 else None
+            matches[name] = choose_owner(active, anchored)
             continue
 
         abbreviated = abbreviated_given_name_candidates(name, author_df)
         if abbreviated:
             # This exact remainder is stronger evidence than a fuzzy name.
             # Multiple owners must stay unmatched, even with a high score.
-            if len(abbreviated) != 1:
-                matches[name] = None
-            else:
-                author_id = next(iter(abbreviated))
-                matches[name] = author_id if (
-                    author_hist_df is None or speech_dates.empty or
-                    _is_temporally_valid(author_id, speech_dates, author_hist_df)
-                ) else None
+            active = {owner for owner in abbreviated if (
+                author_hist_df is None or speech_dates.empty or
+                _is_temporally_valid(owner, speech_dates, author_hist_df))}
+            matches[name] = choose_owner(active, abbreviated)
             continue
 
         match_results = enhanced_match_names(
@@ -599,6 +618,14 @@ def match_by_name(speech_df, author_df, author_hist_df=None, column_name="name",
             matches[name] = None
             continue
         
+        # Official membership can validate the strongest name candidates even
+        # when none of their inferred history ranges covers this speech.
+        strongest_score = max(score for _, score, _ in candidate_authors)
+        strongest = {owner for owner, score, _ in candidate_authors if score == strongest_score}
+        if strongest & (preferred_author_ids or set()):
+            matches[name] = choose_owner(set(), strongest)
+            continue
+
         # Apply temporal validation if we have date data
         if author_hist_df is not None and not speech_dates.empty:
             valid_temporal_matches = [
@@ -618,12 +645,12 @@ def match_by_name(speech_df, author_df, author_hist_df=None, column_name="name",
         # Select best match by score
         best_score = max(candidate[1] for candidate in candidates_to_use)
         owners = {candidate[0] for candidate in candidates_to_use if candidate[1] == best_score}
-        matches[name] = next(iter(owners)) if len(owners) == 1 else None
+        matches[name] = choose_owner(owners, {owner for owner, score, _ in candidate_authors if score >= best_score})
 
     return matches
 
 
-def match_by_constituency(speech_df, author_hist_df, column_name, threshold=70, log_unmatched=True):
+def match_by_constituency(speech_df, author_hist_df, column_name, threshold=70, log_unmatched=True, parliament_by_area=None):
     """Match speech records to authors by constituency"""
     constituency_matches = {}
 
@@ -646,6 +673,21 @@ def match_by_constituency(speech_df, author_hist_df, column_name, threshold=70, 
             # Take the best match
             match, score = match_results[0]
             matched_records = author_hist_df[author_hist_df["area_up"] == match]
+            if parliament_by_area is not None:
+                dates = speech_df.loc[speech_df[column_name] == constituency, 'date'].dropna().unique()
+                for day in dates:
+                    matched_records = matched_records.loc[
+                        matched_records.start_date.le(day) &
+                        (matched_records.end_date.isna() | matched_records.end_date.ge(day))]
+                preferred = parliament_by_area.get(constituency_key(match), set())
+                supported = matched_records.loc[matched_records.new_author_id.isin(preferred)]
+                if preferred:
+                    matched_records = supported
+                # An undated PRU cannot disambiguate two holders of the same
+                # constituency when both have eligible dated history.
+                if matched_records.new_author_id.nunique() != 1:
+                    constituency_matches[constituency] = None
+                    continue
             if not matched_records.empty:
                 # Get the most recent record if multiple matches (MPs may change over time)
                 # Assuming there's a date field to sort by
@@ -1024,10 +1066,61 @@ def apply_position_matches_to_speeches(
     return result_df
 
 
+def _add_parliament_positions(positions, claims, history, day):
+    """Undated official offices are a fallback to active, precisely dated ones."""
+    if claims.empty or pd.isna(day):
+        return positions
+    day = pd.Timestamp(day)
+    combined = {title: list(holders) for title, holders in positions.items()}
+    precise_keys = {_position_key(title) for title, holders in positions.items()
+                    if any(pd.notna(h['start_date']) and h['start_date'] <= day
+                           and (pd.isna(h['end_date']) or day <= h['end_date']) for h in holders)}
+    active = history.loc[history.start_date.le(day) & (history.end_date.isna() | history.end_date.ge(day))].copy()
+    active['_derived'] = active.exec_posts.eq('derived_years_mentioned')
+    active = active.sort_values(['_derived', 'start_date', 'record_id'], ascending=[True, False, True])
+    records = active.drop_duplicates('new_author_id').set_index('new_author_id')['record_id'].to_dict()
+    for row in claims.itertuples(index=False):
+        for title in _recorded_positions(row.role):
+            key = _position_key(title)
+            if (key in precise_keys or row.author_id not in records
+                    or not re.search(r'\b(?:MENTERI|MINISTER|SPEAKER|SETIAUSAHA|SECRETARY|PERTUA|PENGERUSI|CHAIRMAN)\b', key)):
+                continue
+            combined.setdefault(title, []).append(dict(author_id=records[row.author_id], owner_id=row.author_id,
+                                                       start_date=day, end_date=day))
+    return combined
+
+
 def perform_author_matching(speech_df, author_df, author_hist_df, context, *,
                             exclude_derived=False, log_unmatched=True, use_constituency=True,
-                            authors_preprocessed=False, name_index=None, author_alias_df=None):
-    """Perform author matching on speech dataframe"""
+                            authors_preprocessed=False, name_index=None, author_alias_df=None,
+                            parliament_history_df=None, parliamentary_cycle_df=None):
+    """Match against dated history and optional official PRU evidence.
+
+    A unique official identity can match within its PRU despite derived date
+    gaps. Same-name ties require confirmed service evidence, not inferred dates.
+    This never creates history records or modifies service/appointment dates.
+    """
+    if (parliament_history_df is None) != (parliamentary_cycle_df is None):
+        raise ValueError('Parliament claims and parliamentary cycles must be provided together')
+    if parliament_history_df is not None and not speech_df.empty:
+        speech_df = speech_df.copy()
+        speech_df['date'] = pd.to_datetime(speech_df['date'])
+        groups = speech_df.groupby(['date', 'house'], sort=False, dropna=False)
+        if groups.ngroups > 1:
+            speech_df['__parliament_order'] = range(len(speech_df))
+            results = []; unmatched = []
+            for _, group in speech_df.groupby(['date', 'house'], sort=False, dropna=False):
+                result, missing = perform_author_matching(
+                    group, author_df, author_hist_df, context, exclude_derived=exclude_derived,
+                    log_unmatched=log_unmatched, use_constituency=use_constituency,
+                    authors_preprocessed=authors_preprocessed, name_index=name_index, author_alias_df=author_alias_df,
+                    parliament_history_df=parliament_history_df, parliamentary_cycle_df=parliamentary_cycle_df)
+                results.append(result); unmatched.extend(missing)
+            return (pd.concat(results).sort_values('__parliament_order').drop(columns='__parliament_order').reset_index(drop=True),
+                    list(dict.fromkeys(unmatched)))
+    if speech_df.empty or not speech_df['is_annotation'].eq(False).any():
+        result = speech_df.copy(); result['author_id'] = None
+        return result, []
     # Source review can invalidate an inferred period without deleting an ID.
     # Apply this uniformly to name, constituency and office matching.
     author_hist_df = author_hist_df[
@@ -1086,31 +1179,52 @@ def perform_author_matching(speech_df, author_df, author_hist_df, context, *,
     author_hist_df["start_date"] = pd.to_datetime(author_hist_df["start_date"])
     author_hist_df["end_date"] = pd.to_datetime(author_hist_df["end_date"])
 
+    official = pd.DataFrame()
+    parliament_ids = None
+    parliament_by_area = None
+    confirmed_inactive_ids = set()
+    if parliament_history_df is not None:
+        first = df_speech_only.iloc[0]
+        official, unsupported = parliament_context(parliament_history_df, parliamentary_cycle_df,
+                                                   author_hist_df, first['date'], first['house'])
+        confirmed_inactive_ids = confirmed_membership_exclusions(official, parliamentary_cycle_df, author_hist_df, first['date'])
+        if not official.empty:
+            parliament_ids = set(official['author_id'].astype(int))
+        if not official.empty:
+            parliament_by_area = {}
+            for claim in official.loc[~official.author_id.isin(confirmed_inactive_ids)].itertuples(index=False):
+                parliament_by_area.setdefault(constituency_key(claim.constituency_name), set()).add(int(claim.author_id))
+        if not unsupported.empty:
+            context.log.info(f'Parliament claims without a date-covering history row: {unsupported.author_id.nunique()} authors; identity may use PRU evidence, storage must resolve a real history row')
+
     # Perform matching
     # 1. Get matches by name with temporal validation
     name_matches_a = match_by_name(
         df_speech_only, matching_authors, author_hist_df, "author_a_up", threshold=85,
         log_unmatched=log_unmatched,
-        name_index=name_index,
+        name_index=name_index, preferred_author_ids=parliament_ids, confirmed_inactive_ids=confirmed_inactive_ids,
     )
     name_matches_b = match_by_name(
         df_speech_only, matching_authors, author_hist_df, "author_b_up", threshold=85,
         log_unmatched=log_unmatched,
-        name_index=name_index,
+        name_index=name_index, preferred_author_ids=parliament_ids, confirmed_inactive_ids=confirmed_inactive_ids,
     )
 
     # 2. Get matches by constituency
+    constituency_history = author_hist_df.loc[~author_hist_df.new_author_id.isin(confirmed_inactive_ids)]
     constituency_matches_a = match_by_constituency(
-        df_speech_only, author_hist_df, "author_a_up", threshold=70,
-        log_unmatched=log_unmatched,
+        df_speech_only, constituency_history, "author_a_up", threshold=70,
+        log_unmatched=log_unmatched, parliament_by_area=parliament_by_area,
     ) if use_constituency else {}
     constituency_matches_b = match_by_constituency(
-        df_speech_only, author_hist_df, "author_b_up", threshold=70,
-        log_unmatched=log_unmatched,
+        df_speech_only, constituency_history, "author_b_up", threshold=70,
+        log_unmatched=log_unmatched, parliament_by_area=parliament_by_area,
     ) if use_constituency else {}
 
     # 3. Get matches by position/jawatan
     position_to_author = match_position_to_author(author_hist_df)
+    if not official.empty:
+        position_to_author = _add_parliament_positions(position_to_author, official.loc[~official.author_id.isin(confirmed_inactive_ids)], author_hist_df, df_speech_only.iloc[0]['date'])
     position_matches_a = match_author_by_position(
         df_speech_only, position_to_author, "author_a_up", date_column="date"
     )
@@ -1169,6 +1283,68 @@ def perform_author_matching(speech_df, author_df, author_hist_df, context, *,
                 # A fuzzy spelling winner must not override an independent
                 # dated office holder. Do not substitute the holder either:
                 # an unverified spelling variant stays unresolved.
+                df_result.at[idx, 'author_id'] = 'NO MATCH'
+
+    # A constituency can support a name, but must not substitute another
+    # known person when the explicitly named person's dates do not fit.
+    if not official.empty:
+        for idx, row in df_result.iterrows():
+            selected = row['author_id']
+            if selected == 'NO MATCH' or pd.isna(selected):
+                continue
+            if pd.notna(row['author_a_id']) or pd.notna(row['author_b_id']):
+                continue
+            known = set()
+            named_labels = []
+            for column in ('author_a_up', 'author_b_up'):
+                name = row[column]
+                if pd.isna(name):
+                    continue
+                owners = anchored_name_candidates(name, matching_authors, name_index) | set(
+                    matching_authors.loc[matching_authors.name_up.eq(name), 'new_author_id'])
+                if owners:
+                    known.update(owners)
+                    named_labels.append(name)
+            if len(known) > 1 and selected in {row['constituency_a_author_id'], row['constituency_b_author_id']}:
+                context.log.info(f'Same-name candidates remain ambiguous: {row["author"]!r}; IDs {sorted(known)}; constituency fallback cannot use derived dates to decide')
+                df_result.at[idx, 'author_id'] = 'NO MATCH'
+                continue
+            selected_keys = {_anchored_name_key(name).replace(' ', '')
+                             for name in matching_authors.loc[matching_authors.new_author_id.eq(selected), 'name_up']}
+            same_spelling = any(_anchored_name_key(name).replace(' ', '') in selected_keys for name in named_labels)
+            compatible_variant = False
+            if known and selected not in known and not same_spelling and 'birth_year' in author_df:
+                selected_birth = set(author_df.loc[author_df.new_author_id.eq(selected), 'birth_year'].dropna())
+                named_birth = set(author_df.loc[author_df.new_author_id.isin(known), 'birth_year'].dropna())
+                membership_support = any(selected in parliament_by_area.get(constituency_key(row[column]), set())
+                                         for column in ('author_a_up', 'author_b_up') if pd.notna(row[column]))
+                if len(selected_birth) == 1 and selected_birth == named_birth and membership_support:
+                    # Keep a corroborated spelling variant (e.g. IBRAHIM /
+                    # IBHARIM), but not an unrelated name sharing a seat.
+                    compatible_variant = any(
+                        fuzz.token_sort_ratio(_anchored_name_key(name), _anchored_name_key(candidate)) >= 85
+                        for name in named_labels
+                        for candidate in matching_authors.loc[matching_authors.new_author_id.eq(selected), 'name_up'])
+            if known and selected not in known and not same_spelling and not compatible_variant:
+                context.log.info(f'Named speaker conflicts with constituency: {row["author"]!r}; named IDs {sorted(known)}, constituency candidate {selected}; left unmatched')
+                df_result.at[idx, 'author_id'] = 'NO MATCH'
+
+    if official.empty:
+        # The same rule applies to historical sittings without Parliament
+        # coverage: constituency fallback must not undo an unresolved name tie.
+        for idx, row in df_result.iterrows():
+            selected = row['author_id']
+            if selected == 'NO MATCH' or pd.isna(selected) or pd.notna(row['author_a_id']) or pd.notna(row['author_b_id']):
+                continue
+            if selected not in {row['constituency_a_author_id'], row['constituency_b_author_id']}:
+                continue
+            owners = set()
+            for column in ('author_a_up', 'author_b_up'):
+                name = row[column]
+                if pd.notna(name):
+                    owners.update(anchored_name_candidates(name, matching_authors, name_index))
+                    owners.update(matching_authors.loc[matching_authors.name_up.eq(name), 'new_author_id'])
+            if len(owners) > 1:
                 df_result.at[idx, 'author_id'] = 'NO MATCH'
 
     # 4. Analyze match rate

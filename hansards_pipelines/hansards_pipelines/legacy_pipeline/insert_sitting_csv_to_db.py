@@ -113,7 +113,7 @@ def prepare_db_payload(df_speech: pd.DataFrame, prefix: str, date_str: str, logg
         raise ValueError(SKIPPED_NO_SPEECH_ERROR)
 
     # ---- Author matching ----
-    df_author, df_author_history, df_author_alias = read_author_references(HANSARD_DB_URL)
+    df_author, df_author_history, df_author_alias, df_parliament, df_cycles = read_author_references(HANSARD_DB_URL)
 
     context = SimpleContext(logger)
 
@@ -123,6 +123,7 @@ def prepare_db_payload(df_speech: pd.DataFrame, prefix: str, date_str: str, logg
         df_author_history,
         context,
         author_alias_df=df_author_alias,
+        parliament_history_df=df_parliament, parliamentary_cycle_df=df_cycles,
     )
 
     # ---- Finalize author_id ----

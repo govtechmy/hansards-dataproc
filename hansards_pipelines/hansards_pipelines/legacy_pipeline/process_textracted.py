@@ -369,11 +369,12 @@ def prepare_db_payload(df_speech, prefix, date_str):
         df_speech["is_annotation"] = (df_speech["author"].astype(str).str.strip().str.upper() == "ANNOTATION")
         df_speech["index"] = df_speech.reset_index().index
 
-        df_author, df_author_hist, df_author_alias = read_author_references(HANSARD_DB_URL)
+        df_author, df_author_hist, df_author_alias, df_parliament, df_cycles = read_author_references(HANSARD_DB_URL)
 
         logger = SimpleLogger()
         df_speech, unmatched_authors = perform_author_matching(df_speech, df_author, df_author_hist, logger,
-            author_alias_df=df_author_alias)
+            author_alias_df=df_author_alias,
+            parliament_history_df=df_parliament, parliamentary_cycle_df=df_cycles)
 
         if unmatched_authors:
             house = sitting_obj["house"].lower()

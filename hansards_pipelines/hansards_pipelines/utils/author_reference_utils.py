@@ -12,9 +12,9 @@ def _read_frame(conn, query):
 
 
 def read_author_references(db_url):
-    """Return authors, dated history and aliases from one read-only snapshot.
+    """Return authors, dated history, aliases, Parliament claims and cycles.
 
-    Parliament term history will be integrated into matching separately.
+    All five frames come from the same read-only database snapshot.
     """
     if not db_url:
         raise ValueError('HANSARD_DB_URL is required to load author references')
@@ -36,4 +36,12 @@ def read_author_references(db_url):
         # Preserve the constituency formatting used by the existing API callers.
         history['area'] = history['area_name'].astype(object).str[5:]
         aliases = load_author_aliases(conn)
-    return authors, history, aliases
+        parliament = _read_frame(conn, """
+            SELECT id, author_id, term, constituency_name, role
+            FROM public.api_author_history_parliament ORDER BY id
+        """)
+        cycles = _read_frame(conn, """
+            SELECT cycle_id, house, term, start_date, end_date
+            FROM public.api_parliamentary_cycle WHERE house=0 ORDER BY cycle_id
+        """)
+    return authors, history, aliases, parliament, cycles

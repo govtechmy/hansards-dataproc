@@ -1034,10 +1034,9 @@ def remove_parsed_hansards(context: AssetExecutionContext):
 @asset(partitions_def=sitting_partitions_def, deps=[dg_tabulate], group_name="parse")
 def prepare_db_payload(context: AssetExecutionContext):
     """
-    Prepare payload for DB Insertion
-    - Pre-requisite: ParliamentaryCycle record exists
-    - Create Sitting with speech_data - POST to /sitting - save Sitting and Speech records
-    - Match AuthorHistory records if needed - GET to /author_history
+    Prepare a sitting payload from tabulated data and database author references.
+
+    Parliamentary cycle records must already exist. Insertion is a separate asset.
     """
     sitting_object = get_sitting_object(context.partition_key)
     context.log.info(f"sitting_object: {sitting_object}")
@@ -1110,12 +1109,13 @@ def prepare_db_payload(context: AssetExecutionContext):
     f"is_final={is_final}, "
     f"house={sitting_object['house_display']}")
 
-    df_author, df_author_history, df_author_alias = read_author_references(HANSARD_DB_URL)
+    df_author, df_author_history, df_author_alias, df_parliament, df_cycles = read_author_references(HANSARD_DB_URL)
     context.log.info(f"Author history: {len(df_author_history)} records")
     context.log.info(f"Author: {len(df_author)} records")
     df_speech_matched, unmatched_authors = perform_author_matching(
         df_speech, df_author, df_author_history, context,
         author_alias_df=df_author_alias,
+        parliament_history_df=df_parliament, parliamentary_cycle_df=df_cycles,
     )
     matched_speeches_rate = (~df_speech_matched["author_id"].isna()).mean() * 100
 
