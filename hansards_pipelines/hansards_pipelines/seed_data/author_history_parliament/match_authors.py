@@ -32,7 +32,14 @@ def name_key(value):
 
 def name_variants(value):
     # @ introduces aliases. Retain the whole name as well as each alias segment.
-    return {k for k in [name_key(value),*(name_key(s) for s in str(value).split('@'))] if k}
+    variants = {k for k in [name_key(value),*(name_key(s) for s in str(value).split('@'))] if k}
+    # A/L and A/P introduce a patronymic. Keep the full name and allow the
+    # preceding personal name only when it contains at least two components.
+    for segment in str(value).split('@'):
+        personal = name_key(re.split(r'\s+A\s*/\s*[LP]\s+', segment, maxsplit=1, flags=re.I)[0])
+        if len(personal.split()) >= 2:
+            variants.add(personal)
+    return variants
 
 @lru_cache(maxsize=20000)
 def short_name_matches(left, right):
@@ -142,6 +149,12 @@ class Matcher:
             if len(supported)==1:return supported[0]['author_id'],'matched_membership_pru',cs[:5]
             return None,'ambiguous',cs[:5]
         if all_exact:
+            # An inactive exact-name duplicate must not hide a separately
+            # corroborated name variant. Stored official mappings are not proof.
+            alternatives=[c for c in cs if c['temporal_valid'] and c['birth_agrees']
+                          and c['history_ids'] and (c['short_name'] or c['score']>=.78)]
+            if len(alternatives)==1:
+                return alternatives[0]['author_id'],'matched_membership_pru',cs[:5]
             return None,'no_pru_overlap',cs[:5]
         eligible=[c for c in cs if c['temporal_valid']]
         supported=[c for c in eligible if c['short_name'] and c['birth_agrees'] and c['history_ids']]
